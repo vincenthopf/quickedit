@@ -20,7 +20,18 @@ final class SyntaxColorizer {
         self.language = language
     }
 
-    var isActive: Bool { highlighter != nil }
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            if isEnabled {
+                colorVisibleRange()
+            } else {
+                clearColors()
+            }
+        }
+    }
+
+    var isActive: Bool { isEnabled && highlighter != nil }
 
     /// The live storage string: fast UTF-16 access and no copy (the highlighter keeps it and reads lazily).
     private var liveText: NSString? { textView?.textStorage?.mutableString }
@@ -194,7 +205,7 @@ final class SyntaxColorizer {
 
     /// Recolours the visible text and a screen around it (after an edit, a reparse or showing the editor again).
     func colorVisibleRange() {
-        guard highlighter != nil, let range = visibleCharacterRange(screens: 1) else { return }
+        guard isEnabled, highlighter != nil, let range = visibleCharacterRange(screens: 1) else { return }
         color(range)
         coloredRange = range
     }

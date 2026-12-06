@@ -41,7 +41,7 @@ struct StatusBarView: View {
                 }
                 .labelStyle(.iconOnly)
             }
-            if state.previewKind != nil {
+            if state.previewKind == .html {
                 previewControls
             }
             if state.isTableAvailable || state.isTableTooLarge {
@@ -95,7 +95,7 @@ struct StatusBarView: View {
                 : "The preview blocks remote images and stylesheets. Click to allow them for this window. Scripts never run.")
         }
         Picker("Mode", selection: Binding(get: { state.mode }, set: { controller?.setMode($0) })) {
-            ForEach(EditorMode.allCases) { mode in
+            ForEach(EditorMode.available(for: state.previewKind)) { mode in
                 Image(systemName: mode.symbol).help(mode.title).tag(mode)
             }
         }

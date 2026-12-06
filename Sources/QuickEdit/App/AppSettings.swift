@@ -40,13 +40,14 @@ enum FileIconStyle: String, CaseIterable, Identifiable {
 }
 
 enum EditorMode: String, CaseIterable, Identifiable {
-    case edit, split, preview
+    case rich, edit, split, preview
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .edit: "Editor"
+        case .rich: "Rich"
+        case .edit: "Source"
         case .split: "Split"
         case .preview: "Preview"
         }
@@ -54,9 +55,18 @@ enum EditorMode: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .rich: "doc.richtext"
         case .edit: "doc.plaintext"
         case .split: "rectangle.split.2x1"
         case .preview: "eye"
+        }
+    }
+
+    static func available(for kind: PreviewKind?) -> [EditorMode] {
+        switch kind {
+        case .markdown: [.rich, .edit, .split, .preview]
+        case .html: [.edit, .split, .preview]
+        case nil: [.edit]
         }
     }
 }
@@ -87,6 +97,7 @@ extension Notification.Name {
         static let insertFinalNewline = "insertFinalNewline"
         static let useEditorConfig = "useEditorConfig"
         static let editorMode = "editorMode"
+        static let markdownMode = "markdownMode"
         /// Locale identifier for voice note transcription; empty = the system language.
         static let transcriptionLanguage = "transcriptionLanguage"
         /// Read by `TextDocument.autosavesInPlace`, so it applies from the next launch.
@@ -112,6 +123,7 @@ extension Notification.Name {
     var insertFinalNewline: Bool { didSet { store(insertFinalNewline, Key.insertFinalNewline) } }
     var useEditorConfig: Bool { didSet { store(useEditorConfig, Key.useEditorConfig) } }
     var editorMode: EditorMode { didSet { store(editorMode.rawValue, Key.editorMode) } }
+    var markdownMode: EditorMode { didSet { store(markdownMode.rawValue, Key.markdownMode) } }
     var transcriptionLanguage: String { didSet { store(transcriptionLanguage, Key.transcriptionLanguage) } }
     var autosaveInPlace: Bool { didSet { store(autosaveInPlace, Key.autosaveInPlace) } }
 
@@ -136,6 +148,7 @@ extension Notification.Name {
             Key.insertFinalNewline: false,
             Key.useEditorConfig: true,
             Key.editorMode: EditorMode.edit.rawValue,
+            Key.markdownMode: EditorMode.rich.rawValue,
             Key.transcriptionLanguage: "",
             Key.autosaveInPlace: true,
         ])
@@ -155,6 +168,7 @@ extension Notification.Name {
         insertFinalNewline = defaults.bool(forKey: Key.insertFinalNewline)
         useEditorConfig = defaults.bool(forKey: Key.useEditorConfig)
         editorMode = EditorMode(rawValue: defaults.string(forKey: Key.editorMode) ?? "") ?? .edit
+        markdownMode = EditorMode(rawValue: defaults.string(forKey: Key.markdownMode) ?? "") ?? .rich
         transcriptionLanguage = defaults.string(forKey: Key.transcriptionLanguage) ?? ""
         autosaveInPlace = defaults.bool(forKey: Key.autosaveInPlace)
     }

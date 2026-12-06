@@ -10,7 +10,8 @@ enum FileIcons {
     private static let directory = Bundle.main.resourceURL?.appendingPathComponent("MaterialIcons", isDirectory: true)
     private static let theme: MaterialIconTheme? = directory.flatMap { try? MaterialIconTheme(directory: $0) }
     private static var images: [String: NSImage] = [:]
-    private static let finderFolder = NSImage(systemSymbolName: "folder", accessibilityDescription: "Folder")
+    private static let finderFolder = NSImage(systemSymbolName: "folder", accessibilityDescription: "Folder")?
+        .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
 
     /// Material icons are full colour; Finder's folder symbol takes the accent colour.
     static var usesMaterial: Bool { AppSettings.shared.fileIcons == .material && theme != nil }
@@ -41,7 +42,7 @@ enum FileIcons {
         guard let directory, let file = theme.fileName(ofIcon: id),
               let image = NSImage(contentsOf: directory.appendingPathComponent("icons").appendingPathComponent(file))
         else { return nil }
-        image.size = NSSize(width: 16, height: 16)  // the SVGs' own sizes vary (16 to 960)
+        image.size = NSSize(width: 20, height: 20)
         images[id] = image
         return image
     }

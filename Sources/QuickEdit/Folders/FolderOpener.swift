@@ -78,12 +78,12 @@ final class FolderSplitViewController: NSSplitViewController {
         sidebar = FolderSidebarViewController(model: model)
         super.init(nibName: nil, bundle: nil)
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.minimumThickness = 160
-        sidebarItem.maximumThickness = 420
+        sidebarItem.minimumThickness = 220
+        sidebarItem.maximumThickness = 520
         sidebarItem.canCollapse = true
         addSplitViewItem(sidebarItem)
         addSplitViewItem(NSSplitViewItem(viewController: content))
-        splitView.autosaveName = "QuickEditFolderSidebar"
+        splitView.autosaveName = "QuickEditFolderSidebarV2"
     }
 
     @available(*, unavailable)
@@ -117,7 +117,7 @@ final class FolderPlaceholderWindowController: NSWindowController, NSWindowDeleg
         window.title = model.name
         window.representedURL = model.root
         window.isRestorable = false
-        window.setContentSize(NSSize(width: 1000, height: 680))
+        window.setContentSize(NSSize(width: 1180, height: 780))
         super.init(window: window)
         window.delegate = self
         if !window.setFrameUsingName("QuickEditFolderWindow") { window.center() }

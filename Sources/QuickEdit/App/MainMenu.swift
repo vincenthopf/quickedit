@@ -11,6 +11,7 @@ enum MainMenu {
         main.addItem(submenu(appMenu()))
         main.addItem(submenu(fileMenu()))
         main.addItem(submenu(editMenu()))
+        main.addItem(submenu(formatMenu()))
         main.addItem(submenu(viewMenu()))
         main.addItem(submenu(goMenu()))
         let window = windowMenu()
@@ -115,6 +116,24 @@ enum MainMenu {
         return menu
     }
 
+    private static func formatMenu() -> NSMenu {
+        let menu = NSMenu(title: "Format")
+        menu.addItem(item("Bold", #selector(EditorViewController.toggleMarkdownBold(_:)), "b"))
+        menu.addItem(item("Italic", #selector(EditorViewController.toggleMarkdownItalic(_:)), "i"))
+        menu.addItem(item("Strikethrough", #selector(EditorViewController.toggleMarkdownStrikethrough(_:)), "x", [.command, .shift]))
+        menu.addItem(item("Inline Code", #selector(EditorViewController.toggleMarkdownInlineCode(_:)), "e", [.command, .shift]))
+        menu.addItem(item("Insert Link", #selector(EditorViewController.insertMarkdownLink(_:)), "k"))
+        menu.addItem(.separator())
+        menu.addItem(item("Heading 1", #selector(EditorViewController.setMarkdownHeading1(_:)), "1", [.command, .option]))
+        menu.addItem(item("Heading 2", #selector(EditorViewController.setMarkdownHeading2(_:)), "2", [.command, .option]))
+        menu.addItem(item("Heading 3", #selector(EditorViewController.setMarkdownHeading3(_:)), "3", [.command, .option]))
+        menu.addItem(.separator())
+        menu.addItem(item("Blockquote", #selector(EditorViewController.toggleMarkdownQuote(_:))))
+        menu.addItem(item("Bullet List", #selector(EditorViewController.toggleMarkdownBulletList(_:))))
+        menu.addItem(item("Task Item", #selector(EditorViewController.toggleMarkdownTaskList(_:))))
+        return menu
+    }
+
     private static func viewMenu() -> NSMenu {
         let menu = NSMenu(title: "View")
         menu.addItem(item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]))
@@ -125,9 +144,10 @@ enum MainMenu {
         menu.addItem(item("Wrap Lines", #selector(AppDelegate.toggleWrapLines(_:)), "w", [.command, .option]))
         menu.addItem(item("Highlight Current Line", #selector(AppDelegate.toggleCurrentLineHighlight(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Editor", #selector(EditorViewController.showEditorOnly(_:)), "1"))
-        menu.addItem(item("Split Preview", #selector(EditorViewController.showSplit(_:)), "2"))
-        menu.addItem(item("Preview", #selector(EditorViewController.showPreviewOnly(_:)), "3"))
+        menu.addItem(item("Rich Markdown", #selector(EditorViewController.showRichMarkdown(_:)), "1"))
+        menu.addItem(item("Source", #selector(EditorViewController.showEditorOnly(_:)), "2"))
+        menu.addItem(item("Split Preview", #selector(EditorViewController.showSplit(_:)), "3"))
+        menu.addItem(item("Preview", #selector(EditorViewController.showPreviewOnly(_:)), "4"))
         menu.addItem(item("Table", #selector(EditorViewController.toggleTable(_:)), "t", [.command, .option]))
         menu.addItem(.separator())
         let folding = NSMenu(title: "Folding")

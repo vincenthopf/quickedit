@@ -37,7 +37,10 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         outlineView.outlineTableColumn = column
         outlineView.headerView = nil
         outlineView.style = .sourceList
-        outlineView.rowSizeStyle = .small
+        outlineView.rowSizeStyle = .custom
+        outlineView.rowHeight = 30
+        outlineView.intercellSpacing = NSSize(width: 0, height: 2)
+        outlineView.indentationPerLevel = 16
         outlineView.dataSource = self
         outlineView.delegate = self
         outlineView.target = self
@@ -50,7 +53,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         outlineView.menu = menu
 
         // The first width of the sidebar, until the user resizes it (the split view remembers that).
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 230, height: 600))
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
         scrollView.documentView = outlineView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -106,15 +109,15 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         guard let node = item as? FolderNode else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("cell")
         let cell = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView ?? {
-            // Frames and autoresizing, not constraints: a new tab builds every visible row of its sidebar, and
-            // Auto Layout made that a large part of opening a file.
-            let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
+            let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
             cell.identifier = identifier
-            let image = NSImageView(frame: NSRect(x: 2, y: 3, width: 16, height: 16))
+            let image = NSImageView(frame: NSRect(x: 4, y: 5, width: 20, height: 20))
+            image.imageScaling = .scaleProportionallyUpOrDown
             image.autoresizingMask = [.minYMargin, .maxYMargin]
             let text = NSTextField(labelWithString: "")
+            text.font = NSFont.systemFont(ofSize: 14, weight: .regular)
             text.lineBreakMode = .byTruncatingMiddle
-            text.frame = NSRect(x: 23, y: 3, width: 175, height: 16)
+            text.frame = NSRect(x: 30, y: 5, width: 224, height: 20)
             text.autoresizingMask = [.width, .minYMargin, .maxYMargin]
             cell.addSubview(image)
             cell.addSubview(text)
@@ -123,6 +126,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
             return cell
         }()
         cell.textField?.stringValue = node.entry.name
+        cell.textField?.font = NSFont.systemFont(ofSize: 14, weight: node.entry.isDirectory ? .medium : .regular)
         setIcon(of: cell, for: node)
         let dimmed = node.entry.isHidden || node.entry.isIgnored
         cell.alphaValue = dimmed ? 0.5 : 1

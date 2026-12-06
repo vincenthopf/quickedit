@@ -7,8 +7,9 @@ final class EditorTextView: NSTextView {
     var indentation = Indentation(style: .spaces, width: 4)
     /// What Return inserts, so a CRLF file stays CRLF.
     var lineEnding = LineEnding.lf
-    /// The language's comment markers, for Toggle Comment.
     var commentStyle = CommentStyle.none
+    var isRichMarkdown = false
+    var onMarkdownLinkClick: ((String) -> Void)?
     var highlightsCurrentLine = true {
         didSet { if highlightsCurrentLine != oldValue { needsDisplay = true } }
     }
@@ -26,12 +27,108 @@ final class EditorTextView: NSTextView {
             super.insertNewline(sender)
             return
         }
-        // Keep the current line's indentation.
         let text = string as NSString
         let lineStart = text.lineRange(for: NSRange(location: range.location, length: 0)).location
         let before = text.substring(with: NSRange(location: lineStart, length: range.location - lineStart))
+        if isRichMarkdown, range.length == 0, handleMarkdownNewline(lineStart: lineStart, before: before, caret: range.location) {
+            return
+        }
         let indent = before.prefix { $0 == " " || $0 == "\t" }
         insertText(lineEnding.rawValue + indent, replacementRange: range)
+    }
+
+    private func handleMarkdownNewline(lineStart: Int, before: String, caret: Int) -> Bool {
+        let indent = String(before.prefix { $0 == " " || $0 == "\t" })
+        let rest = String(before.dropFirst(indent.count))
+        let prefixes = ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ ", "> "]
+        for prefix in prefixes where rest.hasPrefix(prefix) {
+            let contentAfterPrefix = rest.dropFirst(prefix.count)
+            if contentAfterPrefix.trimmingCharacters(in: .whitespaces).isEmpty {
+                replace(NSRange(location: lineStart, length: caret - lineStart), with: "")
+                return true
+            }
+            let nextPrefix = prefix.hasPrefix("- [") ? "- [ ] " : prefix
+            insertText(lineEnding.rawValue + indent + nextPrefix, replacementRange: NSRange(location: caret, length: 0))
+            return true
+        }
+        let digits = rest.prefix { $0.isNumber }
+        if !digits.isEmpty, let num = Int(digits) {
+            let afterDigits = rest.dropFirst(digits.count)
+            if afterDigits.hasPrefix(". ") {
+                let contentAfterPrefix = afterDigits.dropFirst(2)
+                if contentAfterPrefix.trimmingCharacters(in: .whitespaces).isEmpty {
+                    replace(NSRange(location: lineStart, length: caret - lineStart), with: "")
+                    return true
+                }
+                insertText(lineEnding.rawValue + indent + "\(num + 1). ", replacementRange: NSRange(location: caret, length: 0))
+                return true
+            }
+        }
+        return false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isRichMarkdown, event.clickCount == 1 {
+            let point = convert(event.locationInWindow, from: nil)
+            let charIndex = characterIndexForInsertion(at: point)
+            if event.modifierFlags.contains(.command), let destination = markdownLink(at: charIndex) {
+                onMarkdownLinkClick?(destination)
+                return
+            }
+            if !event.modifierFlags.contains(.shift), isEditable, toggleCheckboxIfClicked(at: charIndex) {
+                return
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
+    private func toggleCheckboxIfClicked(at charIndex: Int) -> Bool {
+        let text = string as NSString
+        guard charIndex >= 0, charIndex < text.length else { return false }
+        let lineRange = text.lineRange(for: NSRange(location: charIndex, length: 0))
+        let line = text.substring(with: lineRange)
+        let leading = line.prefix { $0 == " " || $0 == "\t" }.count
+        let rest = line.dropFirst(leading)
+        guard rest.hasPrefix("- [ ] ") || rest.hasPrefix("- [x] ") || rest.hasPrefix("- [X] ") else { return false }
+        let markerStart = lineRange.location + leading
+        let markerEnd = markerStart + 5
+        guard charIndex >= markerStart && charIndex <= markerEnd else { return false }
+        let boxRange = NSRange(location: markerStart + 2, length: 3)
+        let replacement = rest.hasPrefix("- [ ] ") ? "[x]" : "[ ]"
+        replace(boxRange, with: replacement)
+        undoManager?.setActionName("Toggle Task")
+        return true
+    }
+
+    private func markdownLink(at charIndex: Int) -> String? {
+        let text = string as NSString
+        guard charIndex >= 0, charIndex < text.length else { return nil }
+        let lineRange = text.lineRange(for: NSRange(location: charIndex, length: 0))
+        let end = NSMaxRange(lineRange)
+        var cursor = lineRange.location
+        while cursor < end {
+            guard text.character(at: cursor) == 0x5B else {
+                cursor += 1
+                continue
+            }
+            var closeBracket = cursor + 1
+            while closeBracket < end && text.character(at: closeBracket) != 0x5D { closeBracket += 1 }
+            guard closeBracket + 1 < end && text.character(at: closeBracket + 1) == 0x28 else {
+                cursor += 1
+                continue
+            }
+            var closeParen = closeBracket + 2
+            while closeParen < end && text.character(at: closeParen) != 0x29 { closeParen += 1 }
+            guard closeParen < end else {
+                cursor += 1
+                continue
+            }
+            if charIndex >= cursor && charIndex <= closeParen {
+                return text.substring(with: NSRange(location: closeBracket + 2, length: closeParen - closeBracket - 2))
+            }
+            cursor = closeParen + 1
+        }
+        return nil
     }
 
     override func insertTab(_ sender: Any?) {

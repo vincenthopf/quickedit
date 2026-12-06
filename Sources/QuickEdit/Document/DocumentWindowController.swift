@@ -18,7 +18,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.tabbingIdentifier = folder.tabbingIdentifier
             window.subtitle = folder.name
-            window.setContentSize(NSSize(width: 1000, height: 680))
+            window.setContentSize(NSSize(width: 1180, height: 780))
         } else {
             window = NSWindow(contentViewController: editor)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

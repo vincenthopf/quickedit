@@ -8,11 +8,12 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     let document: TextDocument
     private(set) var textView: EditorTextView!
     private(set) var scrollView: NSScrollView!
-    private var layoutManager: EditorLayoutManager!
+    var layoutManager: EditorLayoutManager!
     private(set) var ruler: LineNumberRulerView?
     private var splitView: NSSplitView!
     private var statusBar: NSView!
     private var diskChangeBar: NSView!
+    private var markdownToolbar: NSView!
     private var previewHost: NSView?
     private(set) var tableController: TableEditorViewController?
     var editorLayoutManager: EditorLayoutManager { layoutManager }
@@ -20,8 +21,9 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     private(set) var colorizer: SyntaxColorizer!
     let lineIndex = LineIndex()
     private let riskyIndex = RiskyIndex()
-    private var settings: AppSettings { .shared }
+    var settings: AppSettings { .shared }
     var state: EditorState { document.state }
+    private var lastActiveLineRange = NSRange(location: NSNotFound, length: 0)
 
     init(document: TextDocument) {
         self.document = document
@@ -66,6 +68,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         textView.delegate = self
+        textView.onMarkdownLinkClick = { [weak self] destination in self?.openMarkdownLink(destination) }
         self.textView = textView
         colorizer = SyntaxColorizer(textView: textView, language: LanguageRegistry.plainText)
 
@@ -86,6 +89,10 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         diskChangeBar.translatesAutoresizingMaskIntoConstraints = false
         diskChangeBar.isHidden = true
         self.diskChangeBar = diskChangeBar
+        let markdownToolbar = NSHostingView(rootView: MarkdownToolbarView(state: state, controller: self))
+        markdownToolbar.translatesAutoresizingMaskIntoConstraints = false
+        markdownToolbar.isHidden = true
+        self.markdownToolbar = markdownToolbar
 
         let splitView = NSSplitView()
         splitView.isVertical = true
@@ -96,8 +103,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         splitView.addArrangedSubview(scrollView)
         self.splitView = splitView
 
-        // Hidden bars leave the stack, so the editor takes their space.
-        let root = NSStackView(views: [diskChangeBar, splitView, statusBar])
+        let root = NSStackView(views: [diskChangeBar, markdownToolbar, splitView, statusBar])
         root.orientation = .vertical
         root.spacing = 0
         root.distribution = .fill
@@ -105,6 +111,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         NSLayoutConstraint.activate([
             statusBar.heightAnchor.constraint(equalToConstant: StatusBarView.height),
             diskChangeBar.heightAnchor.constraint(equalToConstant: DiskChangeBar.height),
+            markdownToolbar.heightAnchor.constraint(equalToConstant: MarkdownToolbarView.height),
         ])
         view = root
 
@@ -136,7 +143,14 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
             preview.onOpenFile = { url in
                 NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
             }
-            if changed { state.mode = settings.editorMode }
+            if changed {
+                switch kind {
+                case .markdown:
+                    state.mode = settings.markdownMode
+                case .html:
+                    state.mode = settings.editorMode == .rich ? .edit : settings.editorMode
+                }
+            }
             preview.onTranscribe = kind == .markdown ? { [weak self] source in self?.beginTranscription(source: source) } : nil
         } else {
             state.mode = .edit
@@ -145,9 +159,13 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     }
 
     func setMode(_ mode: EditorMode) {
-        guard state.previewKind != nil else { return }
-        state.mode = mode
-        settings.editorMode = mode
+        guard let kind = state.previewKind else { return }
+        let resolved = kind == .markdown ? mode : (mode == .rich ? .edit : mode)
+        state.mode = resolved
+        switch kind {
+        case .markdown: settings.markdownMode = resolved
+        case .html: settings.editorMode = resolved
+        }
         applyMode()
     }
 
@@ -192,17 +210,20 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
 
     private func applyMode() {
         let mode = state.previewKind == nil ? EditorMode.edit : state.mode
-        if mode != .edit, previewHost == nil {
+        let showsPreview = mode == .split || mode == .preview
+        markdownToolbar.isHidden = state.previewKind != .markdown
+        if showsPreview, previewHost == nil {
             let host = NSHostingView(rootView: DocumentPreview(model: preview))
             host.translatesAutoresizingMaskIntoConstraints = true
             splitView.addArrangedSubview(host)
             previewHost = host
         }
-        if mode != .edit { preview.text = textView.string }
+        if showsPreview { preview.text = textView.string }
         let wasHidden = scrollView.isHidden
         scrollView.isHidden = mode == .preview
-        previewHost?.isHidden = mode == .edit
+        previewHost?.isHidden = !showsPreview
         splitView.adjustSubviews()
+        applyRichModeState()
         if wasHidden && mode != .preview { refreshEditorAfterShowing() }
         if mode == .split, splitView.subviews.count == 2 {
             splitView.setPosition(splitView.bounds.width / 2, ofDividerAt: 0)
@@ -212,10 +233,35 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         }
     }
 
-    private var isPreviewVisible: Bool { state.previewKind != nil && state.mode != .edit }
+    private func applyRichModeState() {
+        let rich = isRichMarkdown
+        textView.isRichMarkdown = rich
+        textView.highlightsCurrentLine = rich ? false : settings.highlightCurrentLine
+        applyLineNumbers(rich ? false : settings.showLineNumbers)
+        let shouldWrap = rich ? true : settings.wrapLines
+        let showNumbers = rich ? false : settings.showLineNumbers
+        if appliedLayout?.wrap != shouldWrap || appliedLayout?.lineNumbers != showNumbers {
+            scrollView.tile()
+            applyWrap(shouldWrap)
+            appliedLayout = (shouldWrap, showNumbers)
+        }
+        updateRichInsets()
+        colorizer.isEnabled = !rich
+        if rich {
+            lastActiveLineRange = NSRange(location: NSNotFound, length: 0)
+            refreshRichMarkdown()
+        } else {
+            layoutManager.setHiddenSyntaxRanges([])
+            layoutManager.setRichDecorations(.empty)
+            applyBaseAttributes(force: true)
+            colorizer.colorVisibleRange()
+        }
+    }
+
+    private var isPreviewVisible: Bool { state.previewKind != nil && (state.mode == .split || state.mode == .preview) }
 
     @objc private func editorDidScroll() {
-        colorizer.visibleRangeDidChange()
+        if !isRichMarkdown { colorizer.visibleRangeDidChange() }
         guard isPreviewVisible, state.mode == .split, state.previewKind == .markdown,
               let layoutManager = textView.layoutManager, let container = textView.textContainer else { return }
         let visible = textView.visibleRect
@@ -230,9 +276,29 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     @objc func showPreviewOnly(_ sender: Any?) { setMode(.preview) }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        let modes: [Selector: EditorMode] = [#selector(showEditorOnly(_:)): .edit, #selector(showSplit(_:)): .split, #selector(showPreviewOnly(_:)): .preview]
+        let modes: [Selector: EditorMode] = [
+            #selector(showRichMarkdown(_:)): .rich,
+            #selector(showEditorOnly(_:)): .edit,
+            #selector(showSplit(_:)): .split,
+            #selector(showPreviewOnly(_:)): .preview,
+        ]
         if let action = menuItem.action, [#selector(fold(_:)), #selector(unfold(_:)), #selector(foldAll(_:)), #selector(unfoldAll(_:))].contains(action) {
             return validateFoldingItem(menuItem)
+        }
+        if let action = menuItem.action, [
+            #selector(toggleMarkdownBold(_:)),
+            #selector(toggleMarkdownItalic(_:)),
+            #selector(toggleMarkdownStrikethrough(_:)),
+            #selector(toggleMarkdownInlineCode(_:)),
+            #selector(insertMarkdownLink(_:)),
+            #selector(setMarkdownHeading1(_:)),
+            #selector(setMarkdownHeading2(_:)),
+            #selector(setMarkdownHeading3(_:)),
+            #selector(toggleMarkdownQuote(_:)),
+            #selector(toggleMarkdownBulletList(_:)),
+            #selector(toggleMarkdownTaskList(_:)),
+        ].contains(action) {
+            return state.previewKind == .markdown && !state.isReadOnly && state.mode != .preview
         }
         if menuItem.action == #selector(toggleTable(_:)) {
             menuItem.state = state.showsTable ? .on : .off
@@ -243,8 +309,9 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
             return canRecordVoiceNote
         }
         if let action = menuItem.action, let mode = modes[action] {
-            menuItem.state = state.previewKind != nil && state.mode == mode ? .on : .off
-            return state.previewKind != nil
+            let allowed = EditorMode.available(for: state.previewKind).contains(mode)
+            menuItem.state = allowed && state.mode == mode ? .on : .off
+            return allowed
         }
         return true
     }
@@ -268,18 +335,24 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         textView.lineEnding = state.lineEnding
         textView.isEditable = !state.isReadOnly
         textView.isSelectable = true
-        textView.highlightsCurrentLine = settings.highlightCurrentLine
+        textView.highlightsCurrentLine = isRichMarkdown ? false : settings.highlightCurrentLine
         statusBar.isHidden = !settings.showStatusBar
         layoutManager.showsInvisibles = settings.showInvisibles
-        applyLineNumbers(settings.showLineNumbers)
-        // Wrapping sizes the text view to the text area, which the line numbers inset; both relayout all the text,
-        // so only when they changed (any setting change reaches every open window).
-        if appliedLayout?.wrap != settings.wrapLines || appliedLayout?.lineNumbers != settings.showLineNumbers {
+        let showNumbers = isRichMarkdown ? false : settings.showLineNumbers
+        let shouldWrap = isRichMarkdown ? true : settings.wrapLines
+        applyLineNumbers(showNumbers)
+        if appliedLayout?.wrap != shouldWrap || appliedLayout?.lineNumbers != showNumbers {
             scrollView.tile()
-            applyWrap(settings.wrapLines)
-            appliedLayout = (settings.wrapLines, settings.showLineNumbers)
+            applyWrap(shouldWrap)
+            appliedLayout = (shouldWrap, showNumbers)
         }
-        applyBaseAttributes()
+        updateRichInsets()
+        if isRichMarkdown {
+            currentBaseAttributes = MarkdownRichStyler.baseAttributes(baseFontSize: CGFloat(settings.fontSize))
+            refreshRichMarkdown()
+        } else {
+            applyBaseAttributes()
+        }
         scheduleFullLayout()
     }
 
@@ -298,12 +371,9 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
         return [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph]
     }
 
-    /// The whole text uses one font and tab width; syntax colours are layout-manager temporary attributes.
-    private func applyBaseAttributes() {
+    private func applyBaseAttributes(force: Bool = false) {
         let attributes = baseAttributes
-        // Unchanged font and tab width: leave the text alone. Setting attributes on all of it lays it out again,
-        // which takes seconds in a large file. (New text gets them in `willProcessEditing`.)
-        if let font = currentBaseAttributes[.font] as? NSFont, font == attributes[.font] as? NSFont,
+        if !force, let font = currentBaseAttributes[.font] as? NSFont, font == attributes[.font] as? NSFont,
            currentBaseAttributes[.paragraphStyle] as? NSParagraphStyle == attributes[.paragraphStyle] as? NSParagraphStyle {
             return
         }
@@ -373,21 +443,20 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     }
 
     @objc private func textAreaDidResize() {
+        updateRichInsets()
         scheduleFullLayout()
     }
 
     @objc private func scrollViewDidResize() {
-        colorizer.visibleRangeDidChange()
+        updateRichInsets()
+        if !isRichMarkdown { colorizer.visibleRangeDidChange() }
         scheduleFullLayout()
-        guard !settings.wrapLines else { return }
-        // Without wrapping, the text view is at least as wide as the visible area (background, current line).
+        guard !settings.wrapLines && !isRichMarkdown else { return }
         textView.minSize = NSSize(width: textAreaWidth, height: scrollView.contentSize.height)
         textView.sizeToFit()
     }
 
-    /// The width the text can use. The line-number ruler floats over the clip view, which insets its content by the
-    /// ruler's width, so the scroll view's content width alone would put the end of wrapped lines under nothing.
-    private var textAreaWidth: CGFloat {
+    var textAreaWidth: CGFloat {
         let clip = scrollView.contentView
         return max(clip.bounds.width - clip.contentInsets.left - clip.contentInsets.right, 0)
     }
@@ -491,17 +560,18 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated {
-            // Both indexes follow the edit instead of rescanning the text, which takes seconds in a 300 MB file.
             let text = document.textStorage.mutableString
             lineIndex.edit(editedRange: editedRange, changeInLength: delta, in: text)
             riskyIndex.edit(editedRange: editedRange, changeInLength: delta, in: text)
-            colorizer.textDidEdit(editedRange: editedRange, changeInLength: delta)
+            if !isRichMarkdown {
+                colorizer.textDidEdit(editedRange: editedRange, changeInLength: delta)
+            }
             adjustFolds(editedRange: editedRange, changeInLength: delta)
             if state.showsTable { tableController?.textDidChange() }
-            // Not during the storage's edit processing: the ruler may widen, which changes layout.
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if self.isRichMarkdown { self.refreshRichMarkdown() }
                     self.ruler?.textDidChange()
                     self.updatePosition()
                     self.updateRiskyCount()
@@ -514,6 +584,18 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextSt
     func textViewDidChangeSelection(_ notification: Notification) {
         updatePosition()
         ruler?.needsDisplay = true
+        if isRichMarkdown {
+            let text = textView.string as NSString
+            let sel = textView.selectedRange()
+            let clamped = NSRange(location: min(sel.location, text.length), length: min(sel.length, max(0, text.length - min(sel.location, text.length))))
+            let lineRange = text.length > 0 ? text.lineRange(for: clamped) : NSRange(location: 0, length: 0)
+            if !NSEqualRanges(lineRange, lastActiveLineRange) {
+                lastActiveLineRange = lineRange
+                refreshRichMarkdown()
+            } else {
+                updateRichTypingAttributes()
+            }
+        }
     }
 
     private func updatePosition() {

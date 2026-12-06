@@ -15,14 +15,52 @@ nonisolated final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDel
 
     // MARK: Folding
 
-    /// Folded (hidden) character ranges, sorted by location; nested ones may be inside others.
     private(set) var foldedRanges: [NSRange] = []
-    /// Width of the ⋯ placeholder that stands in for a folded range.
+    private(set) var hiddenSyntaxRanges: [NSRange] = []
+    private(set) var richDecorations = MarkdownRichDecorations.empty
     var foldPlaceholderWidth: CGFloat = 26
 
-    /// The outermost folded range containing `index`.
     func fold(containing index: Int) -> NSRange? {
         foldedRanges.first { NSLocationInRange(index, $0) }
+    }
+
+    private func isHiddenSyntax(_ index: Int) -> Bool {
+        var low = 0
+        var high = hiddenSyntaxRanges.count - 1
+        while low <= high {
+            let mid = (low + high) / 2
+            let range = hiddenSyntaxRanges[mid]
+            if index < range.location {
+                high = mid - 1
+            } else if index >= NSMaxRange(range) {
+                low = mid + 1
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    func setHiddenSyntaxRanges(_ ranges: [NSRange]) {
+        let sorted = ranges.filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        let oldSet = Set(hiddenSyntaxRanges.map(Box.init))
+        let newSet = Set(sorted.map(Box.init))
+        guard oldSet != newSet else { return }
+        hiddenSyntaxRanges = sorted
+        guard let length = textStorage?.length, length > 0 else { return }
+        let full = NSRange(location: 0, length: length)
+        for range in oldSet.symmetricDifference(newSet).map(\.range) {
+            let clamped = NSIntersectionRange(range, full)
+            guard clamped.length > 0 else { continue }
+            invalidateGlyphs(forCharacterRange: clamped, changeInLength: 0, actualCharacterRange: nil)
+            invalidateLayout(forCharacterRange: clamped, actualCharacterRange: nil)
+        }
+    }
+
+    func setRichDecorations(_ decorations: MarkdownRichDecorations) {
+        richDecorations = decorations
+        guard let length = textStorage?.length, length > 0 else { return }
+        invalidateDisplay(forCharacterRange: NSRange(location: 0, length: length))
     }
 
     /// Replaces the folded ranges and re-lays out what changed. The text never changes.
@@ -56,15 +94,20 @@ nonisolated final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDel
     }
 
     func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>, properties: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes: UnsafePointer<Int>, font: NSFont, forGlyphRange glyphRange: NSRange) -> Int {
-        guard !foldedRanges.isEmpty, glyphRange.length > 0 else { return 0 }
+        guard (!foldedRanges.isEmpty || !hiddenSyntaxRanges.isEmpty), glyphRange.length > 0 else { return 0 }
         let first = characterIndexes[0]
         let last = characterIndexes[glyphRange.length - 1]
-        guard foldedRanges.contains(where: { $0.location <= last && NSMaxRange($0) > first }) else { return 0 }
+        let hasFold = foldedRanges.contains(where: { $0.location <= last && NSMaxRange($0) > first })
+        let hasHidden = hiddenSyntaxRanges.contains(where: { $0.location <= last && NSMaxRange($0) > first })
+        guard hasFold || hasHidden else { return 0 }
         var changed = Array(UnsafeBufferPointer(start: properties, count: glyphRange.length))
         for index in 0..<glyphRange.length {
-            guard let fold = fold(containing: characterIndexes[index]) else { continue }
-            // The first hidden character becomes the ⋯ placeholder; the rest take no space at all.
-            changed[index] = characterIndexes[index] == fold.location ? .controlCharacter : .null
+            let charIndex = characterIndexes[index]
+            if hasFold, let fold = fold(containing: charIndex) {
+                changed[index] = charIndex == fold.location ? .controlCharacter : .null
+            } else if hasHidden, isHiddenSyntax(charIndex) {
+                changed[index] = .null
+            }
         }
         changed.withUnsafeBufferPointer { buffer in
             layoutManager.setGlyphs(glyphs, properties: buffer.baseAddress!, characterIndexes: characterIndexes, font: font, forGlyphRange: glyphRange)
@@ -123,6 +166,7 @@ nonisolated final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDel
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, glyphsToShow.length > 0 else { return }
         let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        drawRichDecorations(in: characters, at: origin, storageLength: storage.length)
         let risky = RiskyCharacters.scan(storage.string as NSString, in: characters)
         guard !risky.isEmpty else { return }
         for item in risky {
@@ -142,6 +186,66 @@ nonisolated final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDel
             path.lineWidth = 1
             path.stroke()
         }
+    }
+
+    private func drawRichDecorations(in visibleCharacters: NSRange, at origin: NSPoint, storageLength: Int) {
+        let full = NSRange(location: 0, length: storageLength)
+        let cardFill = NSColor.quaternaryLabelColor.withAlphaComponent(0.14)
+        let cardStroke = NSColor.separatorColor.withAlphaComponent(0.45)
+
+        if let frontmatter = richDecorations.frontmatter, NSIntersectionRange(frontmatter, visibleCharacters).length > 0 {
+            drawBlockCard(for: NSIntersectionRange(frontmatter, full), at: origin, fill: cardFill, stroke: cardStroke)
+        }
+        for block in richDecorations.codeBlocks where NSIntersectionRange(block, visibleCharacters).length > 0 {
+            drawBlockCard(for: NSIntersectionRange(block, full), at: origin, fill: cardFill, stroke: cardStroke)
+        }
+        for quote in richDecorations.blockquotes where NSIntersectionRange(quote, visibleCharacters).length > 0 {
+            let clamped = NSIntersectionRange(quote, full)
+            guard clamped.length > 0 else { continue }
+            let glyphs = glyphRange(forCharacterRange: clamped, actualCharacterRange: nil)
+            guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) else { continue }
+            var union = NSRect.null
+            enumerateLineFragments(forGlyphRange: glyphs) { rect, _, fragContainer, _, _ in
+                if fragContainer === container { union = union.union(rect) }
+            }
+            guard !union.isNull else { continue }
+            let bar = NSRect(x: origin.x + 6, y: origin.y + union.minY + 2, width: 3, height: max(4, union.height - 4))
+            NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
+            NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+        for rule in richDecorations.horizontalRules where NSIntersectionRange(rule, visibleCharacters).length > 0 {
+            let clamped = NSIntersectionRange(rule, full)
+            guard clamped.length > 0 else { continue }
+            let glyph = glyphIndexForCharacter(at: clamped.location)
+            guard isValidGlyphIndex(glyph), let container = textContainer(forGlyphAt: glyph, effectiveRange: nil) else { continue }
+            let frag = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
+            let line = NSRect(x: origin.x + 6, y: origin.y + frag.midY - 0.5, width: max(20, container.size.width - 12), height: 1)
+            NSColor.separatorColor.setFill()
+            line.fill()
+        }
+    }
+
+    private func drawBlockCard(for range: NSRange, at origin: NSPoint, fill: NSColor, stroke: NSColor) {
+        guard range.length > 0 else { return }
+        let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) else { return }
+        var union = NSRect.null
+        enumerateLineFragments(forGlyphRange: glyphs) { rect, _, fragContainer, _, _ in
+            if fragContainer === container { union = union.union(rect) }
+        }
+        guard !union.isNull else { return }
+        let card = NSRect(
+            x: origin.x + 2,
+            y: origin.y + union.minY - 3,
+            width: max(20, container.size.width - 4),
+            height: union.height + 6
+        )
+        let path = NSBezierPath(roundedRect: card, xRadius: 7, yRadius: 7)
+        fill.setFill()
+        path.fill()
+        stroke.setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
